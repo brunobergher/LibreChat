@@ -240,9 +240,9 @@ const updateTagsForConversation = async (user, conversationId, tags) => {
 };
 
 /**
- * Increments tag counts for existing tags only.
+ * Increments tag counts, creating missing tags as needed.
  * @param {string} user - The user ID.
- * @param {string[]} tags - Array of tag names to increment
+ * @param {string[]} tags - Array of tag names to increment.
  * @returns {Promise<void>}
  */
 const bulkIncrementTagCounts = async (user, tags) => {
@@ -251,22 +251,57 @@ const bulkIncrementTagCounts = async (user, tags) => {
   }
 
   try {
-    const uniqueTags = [...new Set(tags.filter(Boolean))];
-    if (uniqueTags.length === 0) {
+    const tagCounts = tags.reduce((map, tag) => {
+      if (!tag) {
+        return map;
+      }
+
+      map.set(tag, (map.get(tag) || 0) + 1);
+      return map;
+    }, new Map());
+
+    if (tagCounts.size === 0) {
       return;
     }
 
-    const bulkOps = uniqueTags.map((tag) => ({
-      updateOne: {
-        filter: { user, tag },
-        update: { $inc: { count: 1 } },
-      },
-    }));
+    const tagNames = [...tagCounts.keys()];
+    const [existingTags, maxPosition] = await Promise.all([
+      ConversationTag.find({ user, tag: { $in: tagNames } }, 'tag').lean(),
+      ConversationTag.findOne({ user }, 'position').sort('-position').lean(),
+    ]);
+
+    const existingTagSet = new Set(existingTags.map(({ tag }) => tag));
+    let nextPosition = (maxPosition?.position || 0) + 1;
+
+    const bulkOps = tagNames.map((tag) => {
+      const update = {
+        $inc: { count: tagCounts.get(tag) },
+      };
+
+      if (!existingTagSet.has(tag)) {
+        update.$setOnInsert = {
+          tag,
+          user,
+          position: nextPosition++,
+        };
+      }
+
+      return {
+        updateOne: {
+          filter: { user, tag },
+          update,
+          upsert: true,
+        },
+      };
+    });
 
     const result = await ConversationTag.bulkWrite(bulkOps);
-    if (result && result.modifiedCount > 0) {
+    const modifiedCount = result?.modifiedCount || 0;
+    const upsertedCount = result?.upsertedCount || 0;
+
+    if (modifiedCount > 0 || upsertedCount > 0) {
       logger.debug(
-        `user: ${user} | Incremented tag counts - modified ${result.modifiedCount} tags`,
+        `user: ${user} | Incremented tag counts - modified ${modifiedCount} tags, inserted ${upsertedCount} tags`,
       );
     }
   } catch (error) {
