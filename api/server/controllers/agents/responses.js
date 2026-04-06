@@ -97,20 +97,49 @@ function convertToInternalMessages(input) {
 }
 
 /**
+ * Resolve a stored response reference to its conversation.
+ * @param {string} responseId
+ * @param {string} userId
+ * @returns {Promise<{ conversationId: string, responseMessage: import('librechat-data-provider').TMessage | null } | null>}
+ */
+async function resolveStoredResponse(responseId, userId) {
+  const responseMessage = await db.getMessage({ user: userId, messageId: responseId });
+  if (responseMessage?.conversationId) {
+    return {
+      conversationId: responseMessage.conversationId,
+      responseMessage,
+    };
+  }
+
+  const conversation = await getConvo(userId, responseId);
+  if (!conversation?.conversationId) {
+    return null;
+  }
+
+  return {
+    conversationId: conversation.conversationId,
+    responseMessage: null,
+  };
+}
+
+/**
  * Load messages from a previous response/conversation
- * @param {string} conversationId - The conversation/response ID
+ * @param {{ conversationId: string, responseMessage: import('librechat-data-provider').TMessage | null }} resolvedResponse
  * @param {string} userId - The user ID
  * @returns {Promise<Array>} Messages from the conversation
  */
-async function loadPreviousMessages(conversationId, userId) {
+async function loadPreviousMessages(resolvedResponse, userId) {
   try {
-    const messages = await db.getMessages({ conversationId, user: userId });
+    const messages = await db.getMessages({
+      conversationId: resolvedResponse.conversationId,
+      user: userId,
+    });
     if (!messages || messages.length === 0) {
       return [];
     }
 
-    // Convert stored messages to internal format
-    return messages.map((msg) => {
+    const internalMessages = [];
+    for (const msg of messages) {
       const internalMsg = {
         role: msg.isCreatedByUser ? 'user' : 'assistant',
         content: '',
@@ -127,8 +156,14 @@ async function loadPreviousMessages(conversationId, userId) {
         internalMsg.content = String(msg.text);
       }
 
-      return internalMsg;
-    });
+      internalMessages.push(internalMsg);
+
+      if (msg.messageId === resolvedResponse.responseMessage?.messageId) {
+        break;
+      }
+    }
+
+    return internalMessages;
   } catch (error) {
     logger.error('[Responses API] Error loading previous messages:', error);
     return [];
@@ -310,6 +345,9 @@ const createResponse = async (req, res) => {
   });
 
   try {
+    const userId = req.user?.id ?? 'api-user';
+    let previousResponse = null;
+
     if (request.previous_response_id != null) {
       if (typeof request.previous_response_id !== 'string') {
         return sendResponsesErrorResponse(
@@ -319,12 +357,13 @@ const createResponse = async (req, res) => {
           'invalid_request',
         );
       }
-      if (!(await getConvo(req.user?.id, request.previous_response_id))) {
-        return sendResponsesErrorResponse(res, 404, 'Conversation not found', 'not_found');
+      previousResponse = await resolveStoredResponse(request.previous_response_id, userId);
+      if (previousResponse == null) {
+        return sendResponsesErrorResponse(res, 404, 'Response not found', 'not_found');
       }
     }
 
-    const conversationId = request.previous_response_id ?? uuidv4();
+    const conversationId = previousResponse?.conversationId ?? uuidv4();
     const parentMessageId = null;
 
     // Build allowed providers set
@@ -373,9 +412,8 @@ const createResponse = async (req, res) => {
 
     // Load previous messages if previous_response_id is provided
     let previousMessages = [];
-    if (request.previous_response_id) {
-      const userId = req.user?.id ?? 'api-user';
-      previousMessages = await loadPreviousMessages(request.previous_response_id, userId);
+    if (previousResponse != null) {
+      previousMessages = await loadPreviousMessages(previousResponse, userId);
     }
 
     // Convert input to internal messages
@@ -473,7 +511,6 @@ const createResponse = async (req, res) => {
       };
 
       // Create and run the agent
-      const userId = req.user?.id ?? 'api-user';
       const userMCPAuthMap = primaryConfig.userMCPAuthMap;
 
       const run = await createRun({
@@ -629,7 +666,6 @@ const createResponse = async (req, res) => {
         on_tool_execute: createToolExecuteHandler(toolExecuteOptions),
       };
 
-      const userId = req.user?.id ?? 'api-user';
       const userMCPAuthMap = primaryConfig.userMCPAuthMap;
 
       const run = await createRun({
@@ -830,10 +866,18 @@ const getResponse = async (req, res) => {
       return sendResponsesErrorResponse(res, 400, 'Response ID is required');
     }
 
-    // The responseId could be either the response ID or the conversation ID
-    // Try to find a conversation with this ID
-    const conversation = await getConvo(userId, responseId);
+    const resolvedResponse = await resolveStoredResponse(responseId, userId);
+    if (resolvedResponse == null) {
+      return sendResponsesErrorResponse(
+        res,
+        404,
+        `Response not found: ${responseId}`,
+        'not_found',
+        'response_not_found',
+      );
+    }
 
+    const conversation = await getConvo(userId, resolvedResponse.conversationId);
     if (!conversation) {
       return sendResponsesErrorResponse(
         res,
@@ -844,8 +888,9 @@ const getResponse = async (req, res) => {
       );
     }
 
-    // Load messages for this conversation
-    const messages = await db.getMessages({ conversationId: responseId, user: userId });
+    const messages = resolvedResponse.responseMessage
+      ? [resolvedResponse.responseMessage]
+      : await db.getMessages({ conversationId: resolvedResponse.conversationId, user: userId });
 
     if (!messages || messages.length === 0) {
       return sendResponsesErrorResponse(
@@ -865,13 +910,21 @@ const getResponse = async (req, res) => {
 
     // Build the response object
     const response = {
-      id: responseId,
+      id: resolvedResponse.responseMessage?.messageId ?? responseId,
       object: 'response',
-      created_at: Math.floor(new Date(conversation.createdAt || Date.now()).getTime() / 1000),
-      completed_at: Math.floor(new Date(conversation.updatedAt || Date.now()).getTime() / 1000),
+      created_at: Math.floor(
+        new Date(
+          lastAssistantMessage?.createdAt || conversation.createdAt || Date.now(),
+        ).getTime() / 1000,
+      ),
+      completed_at: Math.floor(
+        new Date(
+          lastAssistantMessage?.updatedAt || conversation.updatedAt || Date.now(),
+        ).getTime() / 1000,
+      ),
       status: 'completed',
       incomplete_details: null,
-      model: conversation.agentId || conversation.model || 'unknown',
+      model: lastAssistantMessage?.model || conversation.agentId || conversation.model || 'unknown',
       previous_response_id: null,
       instructions: null,
       output,

@@ -1033,7 +1033,6 @@ describeWithApiKey('Open Responses API Integration Tests', () => {
 
   describe('Response Storage', () => {
     it('should store response when store: true and retrieve it', async () => {
-      // Create a stored response
       const createResponse = await authRequest().post('/api/agents/v1/responses').send({
         model: testAgent.id,
         input: 'Remember this: The answer is 42.',
@@ -1046,19 +1045,44 @@ describeWithApiKey('Open Responses API Integration Tests', () => {
       const responseId = createResponse.body.id;
       expect(responseId).toMatch(/^resp_/);
 
-      // Small delay to ensure database write completes
       await new Promise((resolve) => setTimeout(resolve, 500));
 
-      // Retrieve the stored response
       const getResponseResult = await authRequest().get(`/api/agents/v1/responses/${responseId}`);
 
-      // Note: The response might be stored under conversationId, not responseId
-      // If we get 404, that's expected behavior for now since we store by conversationId
-      if (getResponseResult.status === 200) {
-        expect(getResponseResult.body.object).toBe('response');
-        expect(getResponseResult.body.status).toBe('completed');
-        expect(getResponseResult.body.output.length).toBeGreaterThan(0);
-      }
+      expect(getResponseResult.status).toBe(200);
+      expect(getResponseResult.body.id).toBe(responseId);
+      expect(getResponseResult.body.object).toBe('response');
+      expect(getResponseResult.body.status).toBe('completed');
+      expect(getResponseResult.body.output.length).toBeGreaterThan(0);
+      expect(getResponseResult.body.output[0]).toMatchObject({
+        id: responseId,
+        role: 'assistant',
+        type: 'message',
+      });
+    });
+
+    it('should accept previous_response_id values that use the returned resp_* id', async () => {
+      const firstResponse = await authRequest().post('/api/agents/v1/responses').send({
+        model: testAgent.id,
+        input: 'Use this as context for the next answer.',
+        store: true,
+      });
+
+      expect(firstResponse.status).toBe(200);
+      expect(firstResponse.body.id).toMatch(/^resp_/);
+
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      const nextResponse = await authRequest().post('/api/agents/v1/responses').send({
+        model: testAgent.id,
+        input: 'Continue from the stored response.',
+        previous_response_id: firstResponse.body.id,
+        store: true,
+      });
+
+      expect(nextResponse.status).toBe(200);
+      expect(nextResponse.body.id).toMatch(/^resp_/);
+      expect(nextResponse.body.id).not.toBe(firstResponse.body.id);
     });
 
     it('should return 404 for non-existent response', async () => {

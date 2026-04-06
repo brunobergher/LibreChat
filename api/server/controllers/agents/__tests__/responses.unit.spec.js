@@ -142,6 +142,7 @@ const mockUpdateBalance = jest.fn().mockResolvedValue({});
 const mockBulkInsertTransactions = jest.fn().mockResolvedValue(undefined);
 jest.mock('~/models', () => ({
   getFiles: jest.fn(),
+  getMessage: jest.fn().mockResolvedValue(null),
   getUserKey: jest.fn(),
   getMessages: jest.fn().mockResolvedValue([]),
   saveMessage: jest.fn().mockResolvedValue({}),
@@ -192,8 +193,10 @@ describe('createResponse controller', () => {
   describe('conversation ownership validation', () => {
     it('should skip ownership check when previous_response_id is not provided', async () => {
       const { getConvo } = require('~/models/Conversation');
+      const { getMessage } = require('~/models');
       await createResponse(req, res);
       expect(getConvo).not.toHaveBeenCalled();
+      expect(getMessage).not.toHaveBeenCalled();
     });
 
     it('should return 400 when previous_response_id is not a string', async () => {
@@ -216,9 +219,10 @@ describe('createResponse controller', () => {
       );
     });
 
-    it('should return 404 when conversation is not owned by user', async () => {
+    it('should return 404 when previous_response_id does not resolve to a stored response', async () => {
       const { validateResponseRequest, sendResponsesErrorResponse } = require('@librechat/api');
       const { getConvo } = require('~/models/Conversation');
+      const { getMessage } = require('~/models');
       validateResponseRequest.mockReturnValueOnce({
         request: {
           model: 'agent-123',
@@ -227,21 +231,28 @@ describe('createResponse controller', () => {
           previous_response_id: 'resp_abc',
         },
       });
+      getMessage.mockResolvedValueOnce(null);
       getConvo.mockResolvedValueOnce(null);
 
       await createResponse(req, res);
+      expect(getMessage).toHaveBeenCalledWith({ user: 'user-123', messageId: 'resp_abc' });
       expect(getConvo).toHaveBeenCalledWith('user-123', 'resp_abc');
       expect(sendResponsesErrorResponse).toHaveBeenCalledWith(
         res,
         404,
-        'Conversation not found',
+        'Response not found',
         'not_found',
       );
     });
 
-    it('should proceed when conversation is owned by user', async () => {
-      const { validateResponseRequest, sendResponsesErrorResponse } = require('@librechat/api');
+    it('should resolve previous_response_id through the stored assistant message', async () => {
+      const {
+        validateResponseRequest,
+        sendResponsesErrorResponse,
+        createRun,
+      } = require('@librechat/api');
       const { getConvo } = require('~/models/Conversation');
+      const { getMessage, getMessages } = require('~/models');
       validateResponseRequest.mockReturnValueOnce({
         request: {
           model: 'agent-123',
@@ -250,10 +261,36 @@ describe('createResponse controller', () => {
           previous_response_id: 'resp_abc',
         },
       });
-      getConvo.mockResolvedValueOnce({ conversationId: 'resp_abc', user: 'user-123' });
+      getMessage.mockResolvedValueOnce({
+        messageId: 'resp_abc',
+        conversationId: 'convo-123',
+        isCreatedByUser: false,
+        text: 'Earlier response',
+      });
+      getMessages.mockResolvedValueOnce([
+        {
+          messageId: 'user-msg-1',
+          isCreatedByUser: true,
+          text: 'Earlier input',
+        },
+        {
+          messageId: 'resp_abc',
+          isCreatedByUser: false,
+          text: 'Earlier response',
+        },
+      ]);
 
       await createResponse(req, res);
-      expect(getConvo).toHaveBeenCalledWith('user-123', 'resp_abc');
+
+      expect(getMessage).toHaveBeenCalledWith({ user: 'user-123', messageId: 'resp_abc' });
+      expect(getConvo).not.toHaveBeenCalledWith('user-123', 'resp_abc');
+      expect(createRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestBody: expect.objectContaining({
+            conversationId: 'convo-123',
+          }),
+        }),
+      );
       expect(sendResponsesErrorResponse).not.toHaveBeenCalledWith(
         res,
         404,
@@ -262,9 +299,38 @@ describe('createResponse controller', () => {
       );
     });
 
+    it('should still fall back to resolving a legacy conversation id', async () => {
+      const { validateResponseRequest, createRun } = require('@librechat/api');
+      const { getConvo } = require('~/models/Conversation');
+      const { getMessage } = require('~/models');
+      validateResponseRequest.mockReturnValueOnce({
+        request: {
+          model: 'agent-123',
+          input: 'Hello',
+          stream: false,
+          previous_response_id: 'convo_abc',
+        },
+      });
+      getMessage.mockResolvedValueOnce(null);
+      getConvo.mockResolvedValueOnce({ conversationId: 'convo_abc', user: 'user-123' });
+
+      await createResponse(req, res);
+
+      expect(getMessage).toHaveBeenCalledWith({ user: 'user-123', messageId: 'convo_abc' });
+      expect(getConvo).toHaveBeenCalledWith('user-123', 'convo_abc');
+      expect(createRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestBody: expect.objectContaining({
+            conversationId: 'convo_abc',
+          }),
+        }),
+      );
+    });
+
     it('should return 500 when getConvo throws a DB error', async () => {
       const { validateResponseRequest, sendResponsesErrorResponse } = require('@librechat/api');
       const { getConvo } = require('~/models/Conversation');
+      const { getMessage } = require('~/models');
       validateResponseRequest.mockReturnValueOnce({
         request: {
           model: 'agent-123',
@@ -273,6 +339,7 @@ describe('createResponse controller', () => {
           previous_response_id: 'resp_abc',
         },
       });
+      getMessage.mockResolvedValueOnce(null);
       getConvo.mockRejectedValueOnce(new Error('DB connection failed'));
 
       await createResponse(req, res);
@@ -437,5 +504,94 @@ describe('createResponse controller', () => {
         }),
       );
     });
+  });
+});
+
+describe('getResponse controller', () => {
+  let getResponse;
+  let req, res;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+
+    const controller = require('../responses');
+    getResponse = controller.getResponse;
+
+    req = {
+      params: { id: 'resp_123' },
+      user: { id: 'user-123' },
+    };
+
+    res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    };
+  });
+
+  it('should resolve a stored response id through the saved assistant message', async () => {
+    const { getConvo } = require('~/models/Conversation');
+    const { getMessage, getMessages } = require('~/models');
+
+    getMessage.mockResolvedValueOnce({
+      messageId: 'resp_123',
+      conversationId: 'convo-123',
+      isCreatedByUser: false,
+      text: 'Stored answer',
+      tokenCount: 24,
+      model: 'agent-123',
+      createdAt: '2025-01-01T00:00:00.000Z',
+      updatedAt: '2025-01-01T00:00:01.000Z',
+    });
+    getConvo.mockResolvedValueOnce({
+      conversationId: 'convo-123',
+      createdAt: '2025-01-01T00:00:00.000Z',
+      updatedAt: '2025-01-01T00:00:01.000Z',
+      agentId: 'agent-123',
+    });
+
+    await getResponse(req, res);
+
+    expect(getMessage).toHaveBeenCalledWith({ user: 'user-123', messageId: 'resp_123' });
+    expect(getConvo).toHaveBeenCalledWith('user-123', 'convo-123');
+    expect(getMessages).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'resp_123',
+        object: 'response',
+        status: 'completed',
+        model: 'agent-123',
+        usage: {
+          input_tokens: 0,
+          output_tokens: 24,
+          total_tokens: 24,
+        },
+        output: [
+          expect.objectContaining({
+            id: 'resp_123',
+            role: 'assistant',
+            type: 'message',
+          }),
+        ],
+      }),
+    );
+  });
+
+  it('should return 404 when the response id cannot be resolved', async () => {
+    const { sendResponsesErrorResponse } = require('@librechat/api');
+    const { getConvo } = require('~/models/Conversation');
+    const { getMessage } = require('~/models');
+
+    getMessage.mockResolvedValueOnce(null);
+    getConvo.mockResolvedValueOnce(null);
+
+    await getResponse(req, res);
+
+    expect(sendResponsesErrorResponse).toHaveBeenCalledWith(
+      res,
+      404,
+      'Response not found: resp_123',
+      'not_found',
+      'response_not_found',
+    );
   });
 });
