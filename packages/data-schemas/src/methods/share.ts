@@ -91,66 +91,37 @@ function getMessagesUpToTarget(messages: t.IMessage[], targetMessageId: string):
     return [];
   }
 
-  // If only one message and it's the target, return it
-  if (messages.length === 1 && messages[0]?.messageId === targetMessageId) {
-    return messages;
-  }
-
-  // Create a map of parentMessageId to children messages
-  const parentToChildrenMap = new Map<string, t.IMessage[]>();
+  const messagesById = new Map<string, t.IMessage>();
   for (const message of messages) {
-    const parentId = message.parentMessageId || Constants.NO_PARENT;
-    if (!parentToChildrenMap.has(parentId)) {
-      parentToChildrenMap.set(parentId, []);
-    }
-    parentToChildrenMap.get(parentId)?.push(message);
+    messagesById.set(message.messageId, message);
   }
 
-  // Find the target message
-  const targetMessage = messages.find((msg) => msg.messageId === targetMessageId);
+  const targetMessage = messagesById.get(targetMessageId);
   if (!targetMessage) {
-    // If target not found, return all messages for backwards compatibility
-    return messages;
+    return [];
   }
 
+  const path: t.IMessage[] = [];
   const visited = new Set<string>();
-  const rootMessages = parentToChildrenMap.get(Constants.NO_PARENT) || [];
-  let currentLevel = rootMessages.length > 0 ? [...rootMessages] : [targetMessage];
-  const results = new Set<t.IMessage>(currentLevel);
+  let currentMessage: t.IMessage | undefined = targetMessage;
 
-  // Check if the target message is at the root level
-  if (
-    currentLevel.some((msg) => msg.messageId === targetMessageId) &&
-    targetMessage.parentMessageId === Constants.NO_PARENT
-  ) {
-    return Array.from(results);
-  }
-
-  // Iterate level by level until the target is found
-  let targetFound = false;
-  while (!targetFound && currentLevel.length > 0) {
-    const nextLevel: t.IMessage[] = [];
-    for (const node of currentLevel) {
-      if (visited.has(node.messageId)) {
-        continue;
-      }
-      visited.add(node.messageId);
-      const children = parentToChildrenMap.get(node.messageId) || [];
-      for (const child of children) {
-        if (visited.has(child.messageId)) {
-          continue;
-        }
-        nextLevel.push(child);
-        results.add(child);
-        if (child.messageId === targetMessageId) {
-          targetFound = true;
-        }
-      }
+  while (currentMessage) {
+    if (visited.has(currentMessage.messageId)) {
+      return [];
     }
-    currentLevel = nextLevel;
+
+    visited.add(currentMessage.messageId);
+    path.push(currentMessage);
+
+    const parentMessageId = currentMessage.parentMessageId || Constants.NO_PARENT;
+    if (parentMessageId === Constants.NO_PARENT) {
+      return path.reverse();
+    }
+
+    currentMessage = messagesById.get(parentMessageId);
   }
 
-  return Array.from(results);
+  return [];
 }
 
 /** Factory function that takes mongoose instance and returns the methods */
