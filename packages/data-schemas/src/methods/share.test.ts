@@ -26,6 +26,7 @@ describe('Share Methods', () => {
         user: { type: String, index: true },
         messages: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Message' }],
         shareId: { type: String, index: true },
+        targetMessageId: { type: String, index: true },
         isPublic: { type: Boolean, default: true },
       },
       { timestamps: true },
@@ -365,6 +366,123 @@ describe('Share Methods', () => {
       expect(
         (result?.messages[0].attachments?.[0] as unknown as t.IMessage | undefined)?.conversationId,
       ).toBe(result?.conversationId);
+    });
+
+    test('should only share the target branch for branch-scoped shares', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      const shareId = `share_${nanoid()}`;
+      const rootMessageId = `msg_${nanoid()}`;
+      const branchAMessageId = `msg_${nanoid()}`;
+      const branchA1MessageId = `msg_${nanoid()}`;
+      const branchBMessageId = `msg_${nanoid()}`;
+      const branchB1MessageId = `msg_${nanoid()}`;
+
+      const [rootMessage, branchAMessage, branchBMessage, branchA1Message, branchB1Message] =
+        await Message.create([
+          {
+            messageId: rootMessageId,
+            conversationId,
+            user: userId,
+            text: 'Root',
+            isCreatedByUser: true,
+            parentMessageId: Constants.NO_PARENT,
+          },
+          {
+            messageId: branchAMessageId,
+            conversationId,
+            user: userId,
+            text: 'A',
+            isCreatedByUser: false,
+            parentMessageId: rootMessageId,
+          },
+          {
+            messageId: branchBMessageId,
+            conversationId,
+            user: userId,
+            text: 'B',
+            isCreatedByUser: false,
+            parentMessageId: rootMessageId,
+          },
+          {
+            messageId: branchA1MessageId,
+            conversationId,
+            user: userId,
+            text: 'A1',
+            isCreatedByUser: true,
+            parentMessageId: branchAMessageId,
+          },
+          {
+            messageId: branchB1MessageId,
+            conversationId,
+            user: userId,
+            text: 'B1',
+            isCreatedByUser: true,
+            parentMessageId: branchBMessageId,
+          },
+        ]);
+
+      await SharedLink.create({
+        shareId,
+        conversationId,
+        user: userId,
+        messages: [
+          rootMessage._id,
+          branchAMessage._id,
+          branchBMessage._id,
+          branchA1Message._id,
+          branchB1Message._id,
+        ],
+        targetMessageId: branchA1MessageId,
+        isPublic: true,
+      });
+
+      const result = await shareMethods.getSharedMessages(shareId);
+
+      expect(result?.messages.map((message) => message.text)).toEqual(['Root', 'A', 'A1']);
+      expect(result?.messages[0].parentMessageId).toBe(Constants.NO_PARENT);
+      expect(result?.messages[1].parentMessageId).toBe(result?.messages[0].messageId);
+      expect(result?.messages[2].parentMessageId).toBe(result?.messages[1].messageId);
+    });
+
+    test('should return no messages when a branch-scoped target is missing', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      const shareId = `share_${nanoid()}`;
+      const rootMessageId = `msg_${nanoid()}`;
+      const childMessageId = `msg_${nanoid()}`;
+
+      const [rootMessage, childMessage] = await Message.create([
+        {
+          messageId: rootMessageId,
+          conversationId,
+          user: userId,
+          text: 'Root',
+          isCreatedByUser: true,
+          parentMessageId: Constants.NO_PARENT,
+        },
+        {
+          messageId: childMessageId,
+          conversationId,
+          user: userId,
+          text: 'Child',
+          isCreatedByUser: false,
+          parentMessageId: rootMessageId,
+        },
+      ]);
+
+      await SharedLink.create({
+        shareId,
+        conversationId,
+        user: userId,
+        messages: [rootMessage._id, childMessage._id],
+        targetMessageId: `msg_${nanoid()}`,
+        isPublic: true,
+      });
+
+      const result = await shareMethods.getSharedMessages(shareId);
+
+      expect(result?.messages).toEqual([]);
     });
   });
 
