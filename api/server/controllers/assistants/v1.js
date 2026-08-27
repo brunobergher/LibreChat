@@ -103,8 +103,8 @@ const createAssistant = async (req, res) => {
  */
 const retrieveAssistant = async (req, res) => {
   try {
-    /* NOTE: not actually being used right now */
     const { openai } = await getOpenAIClient({ req, res });
+    await validateAuthor({ req, openai });
     const assistant_id = req.params.id;
     const assistant = await openai.beta.assistants.retrieve(assistant_id);
     res.json(assistant);
