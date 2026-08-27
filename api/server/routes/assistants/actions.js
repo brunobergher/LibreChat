@@ -9,6 +9,7 @@ const {
   domainParser,
 } = require('~/server/services/ActionService');
 const { getOpenAIClient } = require('~/server/controllers/assistants/helpers');
+const validateAuthor = require('~/server/middleware/assistants/validateAuthor');
 const { updateAction, getActions, deleteAction } = require('~/models/Action');
 const { updateAssistantDoc, getAssistant } = require('~/models/Assistant');
 
@@ -55,6 +56,7 @@ router.post('/:assistant_id', async (req, res) => {
     const initialPromises = [];
 
     const { openai } = await getOpenAIClient({ req, res });
+    await validateAuthor({ req, openai, overrideAssistantId: assistant_id });
 
     initialPromises.push(getAssistant({ assistant_id }));
     initialPromises.push(openai.beta.assistants.retrieve(assistant_id));
@@ -169,6 +171,7 @@ router.delete('/:assistant_id/:action_id/:model', async (req, res) => {
     req.body = req.body || {}; // Express 5: ensure req.body exists
     req.body.model = model;
     const { openai } = await getOpenAIClient({ req, res });
+    await validateAuthor({ req, openai, overrideAssistantId: assistant_id });
 
     const initialPromises = [];
     initialPromises.push(getAssistant({ assistant_id }));
