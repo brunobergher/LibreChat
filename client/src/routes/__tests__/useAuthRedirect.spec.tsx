@@ -1,6 +1,6 @@
 /* eslint-disable i18next/no-literal-string */
 import React from 'react';
-import { render, waitFor } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import useAuthRedirect from '../useAuthRedirect';
 import { useAuthContext } from '~/hooks';
@@ -60,10 +60,12 @@ const createTestRouter = (basename = '/', initialEntry?: string) => {
 
 describe('useAuthRedirect', () => {
   beforeEach(() => {
+    jest.useFakeTimers();
     (window as any).__testResult = undefined;
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     jest.clearAllMocks();
     (window as any).__testResult = undefined;
   });
@@ -80,8 +82,9 @@ describe('useAuthRedirect', () => {
     expect(router.state.location.pathname).toBe('/');
     expect(getByTestId('test-component')).toBeInTheDocument();
 
-    // Wait for the timeout (300ms) plus a buffer
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(300);
+    });
 
     // Should still be on home page, not redirected
     expect(router.state.location.pathname).toBe('/');
@@ -178,8 +181,9 @@ describe('useAuthRedirect', () => {
     // Unmount immediately before timeout fires
     unmount();
 
-    // Wait past the timeout period
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(300);
+    });
 
     // Should still be at home, not redirected (timeout was cleared)
     expect(router.state.location.pathname).toBe('/');
