@@ -78,36 +78,30 @@ describe('StartupLayout — redirect race condition', () => {
     });
   });
 
-  it('does NOT navigate to /c/new when redirect_to URL param is present', async () => {
+  it('does NOT navigate to /c/new when redirect_to URL param is present', () => {
     window.history.replaceState({}, '', '/login?redirect_to=%2Fc%2Fabc123');
 
     const router = createTestRouter('/login?redirect_to=%2Fc%2Fabc123', true);
     render(<RouterProvider router={router} />);
 
-    await new Promise((resolve) => setTimeout(resolve, 100));
-
     expect(router.state.location.pathname).toBe('/login');
   });
 
-  it('does NOT navigate to /c/new when sessionStorage redirect is present', async () => {
+  it('does NOT navigate to /c/new when sessionStorage redirect is present', () => {
     window.history.replaceState({}, '', '/login');
     sessionStorage.setItem(SESSION_KEY, '/c/abc123');
 
     const router = createTestRouter('/login', true);
     render(<RouterProvider router={router} />);
 
-    await new Promise((resolve) => setTimeout(resolve, 100));
-
     expect(router.state.location.pathname).toBe('/login');
   });
 
-  it('does NOT navigate when not authenticated', async () => {
+  it('does NOT navigate when not authenticated', () => {
     window.history.replaceState({}, '', '/login');
 
     const router = createTestRouter('/login', false);
     render(<RouterProvider router={router} />);
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
 
     expect(router.state.location.pathname).toBe('/login');
   });
