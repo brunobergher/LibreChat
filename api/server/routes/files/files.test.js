@@ -1,4 +1,5 @@
 const express = require('express');
+const { Readable } = require('stream');
 const request = require('supertest');
 const mongoose = require('mongoose');
 const { v4: uuidv4 } = require('uuid');
@@ -9,6 +10,7 @@ const {
   ResourceType,
   AccessRoleIds,
   PrincipalType,
+  FileContext,
 } = require('librechat-data-provider');
 const { createAgent } = require('~/models/Agent');
 const { createFile } = require('~/models');
@@ -53,6 +55,8 @@ jest.mock('~/config', () => ({
 }));
 
 const { processDeleteRequest } = require('~/server/services/Files/process');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const { loadAuthValues } = require('~/server/services/Tools/credentials');
 
 // Import the router after mocks
 const router = require('./files');
@@ -421,6 +425,55 @@ describe('File Routes - Delete with Agent Access', () => {
       expect(response.body.message).toBe('You can only delete files you have access to');
       expect(response.body.unauthorizedFiles).toContain(fileId);
       expect(processDeleteRequest).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('GET /files/code/download/:session_id/:fileId', () => {
+    it('should not proxy code output owned by another user', async () => {
+      const sessionId = 'abcdefghijklmnopqrstu';
+      const codeFileId = 'uvwxyzABCDEFGHIJKLMNO';
+      await createFile({
+        user: authorId,
+        file_id: uuidv4(),
+        filename: 'code-output.csv',
+        filepath: `/api/files/code/download/${sessionId}/${codeFileId}`,
+        bytes: 0,
+        type: 'text/csv',
+        context: FileContext.execute_code,
+        metadata: { fileIdentifier: `${sessionId}/${codeFileId}` },
+      });
+
+      const response = await request(app).get(`/files/code/download/${sessionId}/${codeFileId}`);
+
+      expect(response.status).toBe(404);
+      expect(response.text).toBe('File not found');
+    });
+
+    it('should proxy code output owned by the requesting user', async () => {
+      const sessionId = 'abcdefghijklmnopqrstu';
+      const codeFileId = 'uvwxyzABCDEFGHIJKLMNO';
+      await createFile({
+        user: otherUserId,
+        file_id: uuidv4(),
+        filename: 'code-output.csv',
+        filepath: `/api/files/code/download/${sessionId}/${codeFileId}`,
+        bytes: 0,
+        type: 'text/csv',
+        context: FileContext.execute_code,
+        metadata: { fileIdentifier: `${sessionId}/${codeFileId}` },
+      });
+      loadAuthValues.mockResolvedValue({ CODE_API_KEY: 'code-api-key' });
+      getStrategyFunctions.mockReturnValue({
+        getDownloadStream: jest.fn().mockResolvedValue({
+          headers: { 'content-type': 'text/csv' },
+          data: Readable.from(['code output']),
+        }),
+      });
+
+      const response = await request(app).get(`/files/code/download/${sessionId}/${codeFileId}`);
+
+      expect(response.status).toBe(200);
+      expect(response.text).toBe('code output');
     });
   });
 });

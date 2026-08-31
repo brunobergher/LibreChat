@@ -296,8 +296,14 @@ describe('Code Process', () => {
         expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('exceeds size limit'));
         expect(result.filepath).toContain('/api/files/code/download/session-123/file-id-123');
         expect(result.expiresAt).toBeDefined();
-        // Should not call createFile for oversized files (fallback path)
-        expect(createFile).not.toHaveBeenCalled();
+        expect(createFile).toHaveBeenCalledWith(
+          expect.objectContaining({
+            user: 'user-123',
+            file_id: 'mock-uuid-1234',
+            context: FileContext.execute_code,
+            metadata: { fileIdentifier: 'session-123/file-id-123' },
+          }),
+        );
 
         // Reset to default for other tests
         fileSizeLimitConfig.value = 20 * 1024 * 1024;
@@ -317,6 +323,7 @@ describe('Code Process', () => {
         );
         expect(result.filepath).toContain('/api/files/code/download/');
         expect(result.filename).toBe('test-file.txt');
+        expect(result.file_id).toBe('mock-uuid-1234');
       });
 
       it('should fallback to download URL on axios error', async () => {

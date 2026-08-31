@@ -7,6 +7,7 @@ const {
   Time,
   isUUID,
   CacheKeys,
+  FileContext,
   FileSources,
   ResourceType,
   EModelEndpoint,
@@ -275,6 +276,16 @@ router.get('/code/download/:session_id/:fileId', async (req, res) => {
     if (!isValidID(session_id) || !isValidID(fileId)) {
       logger.debug(`${logPrefix} invalid session_id or fileId`);
       return res.status(400).send('Bad request');
+    }
+
+    const [file] = await getFiles({
+      user: req.user.id,
+      context: FileContext.execute_code,
+      'metadata.fileIdentifier': `${session_id}/${fileId}`,
+    });
+    if (!file) {
+      logger.warn(`${logPrefix} denied`);
+      return res.status(404).send('File not found');
     }
 
     const { getDownloadStream } = getStrategyFunctions(FileSources.execute_code);

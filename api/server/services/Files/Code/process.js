@@ -44,7 +44,9 @@ const axios = createAxiosInstance();
  * @param {number} params.expiresAt - Expiration timestamp (24 hours from creation).
  * @returns {Object} Fallback response with download URL.
  */
-const createDownloadFallback = ({
+const createDownloadFallback = async ({
+  user,
+  file_id,
   id,
   name,
   messageId,
@@ -54,9 +56,26 @@ const createDownloadFallback = ({
   conversationId,
 }) => {
   const basePath = getBasePath();
-  return {
+  const filepath = `${basePath}/api/files/code/download/${session_id}/${id}`;
+  await createFile({
+    user,
+    file_id,
     filename: name,
-    filepath: `${basePath}/api/files/code/download/${session_id}/${id}`,
+    filepath,
+    bytes: 0,
+    object: 'file',
+    type: inferMimeType(name, '') || 'application/octet-stream',
+    conversationId,
+    messageId,
+    context: FileContext.execute_code,
+    source: FileSources.execute_code,
+    metadata: { fileIdentifier: `${session_id}/${id}` },
+    expiresAt: new Date(expiresAt - 3600 * 1000),
+  });
+  return {
+    file_id,
+    filename: name,
+    filepath,
     expiresAt,
     conversationId,
     toolCallId,
@@ -100,6 +119,21 @@ const processCodeOutput = async ({
   });
   const fileSizeLimit = endpointFileConfig.fileSizeLimit ?? mergedFileConfig.serverFileSizeLimit;
 
+  /**
+   * Atomically claim a file_id for this (filename, conversationId, context) tuple.
+   * Uses $setOnInsert so concurrent calls for the same filename converge on
+   * a single record instead of creating duplicates (TOCTOU race fix).
+   */
+  const newFileId = v4();
+  const claimed = await claimCodeFile({
+    filename: name,
+    conversationId,
+    file_id: newFileId,
+    user: req.user.id,
+  });
+  const file_id = claimed.file_id;
+  const isUpdate = file_id !== newFileId;
+
   try {
     const formattedDate = currentDate.toISOString();
     const response = await axios({
@@ -123,6 +157,8 @@ const processCodeOutput = async ({
         `[processCodeOutput] File "${name}" (${(buffer.length / megabyte).toFixed(2)} MB) exceeds size limit of ${(fileSizeLimit / megabyte).toFixed(2)} MB, falling back to download URL`,
       );
       return createDownloadFallback({
+        user: req.user.id,
+        file_id,
         id,
         name,
         messageId,
@@ -134,21 +170,6 @@ const processCodeOutput = async ({
     }
 
     const fileIdentifier = `${session_id}/${id}`;
-
-    /**
-     * Atomically claim a file_id for this (filename, conversationId, context) tuple.
-     * Uses $setOnInsert so concurrent calls for the same filename converge on
-     * a single record instead of creating duplicates (TOCTOU race fix).
-     */
-    const newFileId = v4();
-    const claimed = await claimCodeFile({
-      filename: name,
-      conversationId,
-      file_id: newFileId,
-      user: req.user.id,
-    });
-    const file_id = claimed.file_id;
-    const isUpdate = file_id !== newFileId;
 
     if (isUpdate) {
       logger.debug(
@@ -193,6 +214,8 @@ const processCodeOutput = async ({
         `[processCodeOutput] saveBuffer not available for strategy ${appConfig.fileStrategy}, falling back to download URL`,
       );
       return createDownloadFallback({
+        user: req.user.id,
+        file_id,
         id,
         name,
         messageId,
@@ -258,6 +281,8 @@ const processCodeOutput = async ({
 
     // Fallback for download errors - return download URL so user can still manually download
     return createDownloadFallback({
+      user: req.user.id,
+      file_id,
       id,
       name,
       messageId,

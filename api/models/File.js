@@ -140,7 +140,7 @@ const getUserCodeFiles = async (fileIds) => {
 const createFile = async (data, disableTTL) => {
   const fileData = {
     ...data,
-    expiresAt: new Date(Date.now() + 3600 * 1000),
+    expiresAt: data.expiresAt ?? new Date(Date.now() + 3600 * 1000),
   };
 
   if (disableTTL) {
