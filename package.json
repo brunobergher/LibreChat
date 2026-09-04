@@ -152,6 +152,9 @@
     "remark-gfm": {
       "mdast-util-gfm-autolink-literal": "2.0.0"
     },
+    "@opentelemetry/otlp-transformer@0.211.0": {
+      "protobufjs": "8.0.1"
+    },
     "mdast-util-gfm": {
       "mdast-util-gfm-autolink-literal": "2.0.0"
     },
