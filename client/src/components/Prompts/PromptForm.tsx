@@ -258,7 +258,7 @@ const PromptForm = () => {
         return;
       }
       if (!value) {
-        // TODO: show toast, cannot be empty.
+        showToast({ message: localize('com_ui_prompt_text_required'), status: 'error' });
         return;
       }
       if (!selectedPrompt) {
@@ -286,7 +286,7 @@ const PromptForm = () => {
       // We're adding to an existing group, so use the addPromptToGroup mutation
       addPromptToGroupMutation.mutate({ ...tempPrompt, groupId });
     },
-    [selectedPrompt, group, addPromptToGroupMutation, canEdit],
+    [selectedPrompt, group, addPromptToGroupMutation, canEdit, localize, showToast],
   );
 
   const handleLoadingComplete = useCallback(() => {
