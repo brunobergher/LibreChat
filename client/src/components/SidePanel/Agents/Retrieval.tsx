@@ -71,7 +71,7 @@ export default function Retrieval({ retrievalModels }: { retrievalModels: Set<st
             <HoverCardContent side={ESide.Top} disabled={isDisabled} className="ml-16 w-80">
               <div className="space-y-2">
                 <p className="text-sm text-gray-600 dark:text-gray-300">
-                  {/* // TODO: Add description for file search */}
+                  {localize('com_assistants_file_search_info')}
                 </p>
               </div>
             </HoverCardContent>
